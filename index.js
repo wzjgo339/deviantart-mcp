@@ -12,8 +12,11 @@ const proxyUrl = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || "";
 if (proxyUrl) setGlobalDispatcher(new ProxyAgent(proxyUrl));
 
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
-const CLIENT_ID = process.env.DEVIANTART_CLIENT_ID || "67089";
-const CLIENT_SECRET = process.env.DEVIANTART_CLIENT_SECRET || "0a07d2cc332b26db0455a92b09f962d5";
+const CLIENT_ID = process.env.DEVIANTART_CLIENT_ID;
+const CLIENT_SECRET = process.env.DEVIANTART_CLIENT_SECRET;
+if (!CLIENT_ID || !CLIENT_SECRET) {
+  throw new Error("Missing DEVIANTART_CLIENT_ID or DEVIANTART_CLIENT_SECRET environment variables");
+}
 const TOKEN_FILE = path.join(import.meta.dirname, ".token_cache.json");
 
 // ─── OAuth2 Token Manager ───────────────────────────────────────────────
