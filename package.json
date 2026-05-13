@@ -1,0 +1,12 @@
+{
+  "name": "deviantart-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.9.0",
+    "cheerio": "^1.0.0",
+    "fast-xml-parser": "^5.0.0",
+    "undici": "^8.2.0"
+  }
+}
