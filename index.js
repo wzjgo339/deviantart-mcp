@@ -42,6 +42,11 @@ function saveTokenCache() {
   }
 }
 
+function hasRefreshToken() {
+  const cache = loadTokenCache();
+  return !!(cache?.refresh_token);
+}
+
 async function getAccessToken() {
   const cache = loadTokenCache();
   const now = Date.now();
@@ -350,7 +355,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   if (name === "get_user_gallery") {
     const items = await fetchUserGalleryApi(args.username, args.limit || 50, args.offset || 0);
-    return { content: [{ type: "text", text: JSON.stringify({ count: items.length, items }, null, 2) }] };
+    const output = { count: items.length, items };
+    if (!hasRefreshToken()) {
+      output._warning = "当前使用 client_credentials 模式，无法访问 R18/mature 内容。如需下载 R18 作品，请运行 node setup-oauth.mjs 完成 OAuth2 授权。";
+    }
+    return { content: [{ type: "text", text: JSON.stringify(output, null, 2) }] };
   }
 
   if (name === "get_deviation_detail") {
@@ -372,36 +381,70 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (offset > 0) items = items.slice(offset);
     const results = [];
 
-    for (const item of items) {
+    // Use deviation detail API to get the best (original) image URL for each item
+    // This gives us the download_url (full resolution) instead of the gallery preview
+    async function getBestImageUrl(item) {
+      if (!item.deviationid) return item.image_url;
       try {
-        const idx = offset + results.length + 1;
-        const name = `${idx}_${sanitizeFilename(item.title)}`;
-
-        if (item.video_src) {
-          const saved = await downloadVideo(item.video_src, path.join(outDir, name), item.url);
-          results.push({ title: item.title, file: saved.file, size: saved.size, status: "ok", type: "video" });
-        } else if (item.image_url) {
-          const saved = await downloadImage(item.image_url, path.join(outDir, name), item.url);
-          results.push({ title: item.title, file: saved.file, size: saved.size, status: "ok" });
-        } else {
-          results.push({ title: item.title, status: "skipped", reason: "no image/video URL" });
+        const detail = await apiGet(`/api/v1/oauth2/deviation/${item.deviationid}`);
+        const imageUrl = detail.content?.src || item.image_url;
+        let downloadUrl = "";
+        if (detail.is_downloadable) {
+          try {
+            const dl = await apiGet(`/api/v1/oauth2/deviation/download/${item.deviationid}`);
+            downloadUrl = dl.src || "";
+          } catch {}
         }
-      } catch (err) {
-        results.push({ title: item.title, status: "error", error: err.message });
+        return downloadUrl || imageUrl;
+      } catch {
+        return item.image_url;
       }
     }
 
+    // Download with limited concurrency (3 at a time)
+    const CONCURRENCY = 3;
+    for (let i = 0; i < items.length; i += CONCURRENCY) {
+      const batch = items.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.all(batch.map(async (item, batchIdx) => {
+        try {
+          const idx = offset + i + batchIdx + 1;
+          const name = `${idx}_${sanitizeFilename(item.title)}`;
+
+          if (item.video_src) {
+            const saved = await downloadVideo(item.video_src, path.join(outDir, name), item.url);
+            return { title: item.title, file: saved.file, size: saved.size, status: "ok", type: "video" };
+          }
+
+          // Get best image URL via detail API
+          const bestUrl = await getBestImageUrl(item);
+          if (bestUrl) {
+            const saved = await downloadImage(bestUrl, path.join(outDir, name), item.url);
+            return { title: item.title, file: saved.file, size: saved.size, status: "ok" };
+          }
+
+          return { title: item.title, status: "skipped", reason: "no image URL" };
+        } catch (err) {
+          return { title: item.title, status: "error", error: err.message };
+        }
+      }));
+      results.push(...batchResults);
+    }
+
+    const output = {
+      username,
+      output_dir: outDir,
+      total: items.length,
+      downloaded: results.filter(r => r.status === "ok").length,
+      results,
+    };
+
+    // Warn if using client_credentials (no R18 access)
+    if (!hasRefreshToken()) {
+      output._warning = "当前使用 client_credentials 模式，无法访问 R18/mature 内容。如需下载 R18 作品，请运行 node setup-oauth.mjs 完成 OAuth2 授权。";
+    }
+
     return {
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          username,
-          output_dir: outDir,
-          total: items.length,
-          downloaded: results.filter(r => r.status === "ok").length,
-          results,
-        }, null, 2),
-      }],
+      content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
     };
   }
 
