@@ -44,37 +44,58 @@ function saveTokenCache() {
 
 async function getAccessToken() {
   const cache = loadTokenCache();
-  if (!cache?.refresh_token) throw new Error("No refresh_token. Set DEVIANTART_REFRESH_TOKEN env var or run OAuth2 flow.");
+  const now = Date.now();
 
   // Use cached access token if still valid (with 60s buffer)
-  if (cache.access_token && cache.expires_at && Date.now() < cache.expires_at - 60000) {
+  if (cache?.access_token && cache?.expires_at && now < cache.expires_at - 60000) {
     return cache.access_token;
   }
 
+  // Prefer refresh_token flow, fall back to client_credentials
+  if (cache?.refresh_token) {
+    const res = await fetch("https://www.deviantart.com/oauth2/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+        grant_type: "refresh_token",
+        refresh_token: cache.refresh_token,
+      }).toString(),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      cache.access_token = data.access_token;
+      cache.expires_at = now + (data.expires_in || 3600) * 1000;
+      if (data.refresh_token) cache.refresh_token = data.refresh_token;
+      saveTokenCache();
+      return cache.access_token;
+    }
+  }
+
+  // Fallback: client_credentials grant (no refresh_token needed)
   const res = await fetch("https://www.deviantart.com/oauth2/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: CLIENT_ID,
       client_secret: CLIENT_SECRET,
-      grant_type: "refresh_token",
-      refresh_token: cache.refresh_token,
+      grant_type: "client_credentials",
     }).toString(),
   });
 
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Token refresh failed: HTTP ${res.status} ${text}`);
+    throw new Error(`Auth failed: HTTP ${res.status} ${text}`);
   }
 
   const data = await res.json();
-  cache.access_token = data.access_token;
-  cache.expires_at = Date.now() + (data.expires_in || 3600) * 1000;
-  if (data.refresh_token) {
-    cache.refresh_token = data.refresh_token;
+  if (cache) {
+    cache.access_token = data.access_token;
+    cache.expires_at = now + (data.expires_in || 3600) * 1000;
   }
-  saveTokenCache();
-  return cache.access_token;
+  return data.access_token;
 }
 
 async function apiGet(path, params = {}) {
